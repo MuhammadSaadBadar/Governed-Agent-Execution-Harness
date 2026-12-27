@@ -1,8 +1,9 @@
-"""Shared pytest fixtures for database and FastAPI API tests."""
+"""Shared pytest fixtures for database, queue, and FastAPI API tests."""
 
 from __future__ import annotations
 
 import os
+import uuid
 from collections.abc import Generator
 from pathlib import Path
 
@@ -14,6 +15,26 @@ from sqlalchemy.orm import Session
 from app.api.main import create_app
 from app.db.base import Base
 from app.db.session import create_db_engine, create_session_factory
+
+
+class RecordingRunQueue:
+    """In-memory RunQueue test double that records enqueued run IDs."""
+
+    def __init__(self) -> None:
+        self.enqueued_run_ids: list[uuid.UUID] = []
+        self.fail_with: Exception | None = None
+        self.closed = False
+
+    def enqueue_run(self, run_id: uuid.UUID) -> str:
+        """Record an enqueued run ID or raise `fail_with` if configured."""
+        if self.fail_with is not None:
+            raise self.fail_with
+        self.enqueued_run_ids.append(run_id)
+        return f"test-job-{len(self.enqueued_run_ids)}"
+
+    def close(self) -> None:
+        """Mark the queue as closed."""
+        self.closed = True
 
 
 @pytest.fixture()
@@ -51,8 +72,17 @@ def db_session(db_engine: Engine) -> Generator[Session, None, None]:
 
 
 @pytest.fixture()
-def client(db_engine: Engine) -> Generator[TestClient, None, None]:
-    """Provide a FastAPI TestClient wired to the isolated test engine."""
-    app = create_app(engine=db_engine)
+def run_queue() -> RecordingRunQueue:
+    """Provide an isolated in-memory RunQueue recording enqueued runs."""
+    return RecordingRunQueue()
+
+
+@pytest.fixture()
+def client(
+    db_engine: Engine,
+    run_queue: RecordingRunQueue,
+) -> Generator[TestClient, None, None]:
+    """Provide a FastAPI TestClient wired to isolated DB and queue fixtures."""
+    app = create_app(engine=db_engine, run_queue=run_queue)
     with TestClient(app) as test_client:
         yield test_client

@@ -13,6 +13,8 @@ from sqlalchemy.orm import Session
 from app.api.schemas import RunCreate, RunResponse
 from app.db.models import Agent, Run, RunStatus
 from app.db.session import get_db
+from app.worker.queue import RunQueue, get_queue
+from app.worker.state_machine import transition_run
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/runs", tags=["runs"])
@@ -22,8 +24,9 @@ router = APIRouter(prefix="/runs", tags=["runs"])
 def create_run(
     payload: RunCreate,
     db: Annotated[Session, Depends(get_db)],
+    queue: Annotated[RunQueue, Depends(get_queue)],
 ) -> RunResponse:
-    """Submit a task for an agent and persist a new pending run."""
+    """Submit a task for an agent, persist a pending run, and enqueue it for the worker."""
     agent = db.get(Agent, payload.agent_id)
     if agent is None:
         raise HTTPException(
@@ -40,7 +43,24 @@ def create_run(
     db.commit()
     db.refresh(run)
 
-    logger.info("run_created", run_id=str(run.id), agent_id=str(run.agent_id), status=run.status)
+    try:
+        job_id = queue.enqueue_run(run.id)
+    except Exception as exc:
+        logger.error("run_enqueue_failed", run_id=str(run.id), error=str(exc))
+        transition_run(db, run, RunStatus.FAILED, error=f"Failed to enqueue run: {exc}")
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Job queue unavailable; run marked failed",
+        ) from exc
+
+    logger.info(
+        "run_enqueued",
+        run_id=str(run.id),
+        agent_id=str(run.agent_id),
+        job_id=job_id,
+        status=run.status,
+    )
     return RunResponse.model_validate(run)
 
 

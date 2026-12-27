@@ -17,3 +17,9 @@
 - **Context:** The policy engine (`POST /policies` and validation) is scheduled for Phase 2 (Step 6), while `POST /runs` and agent registration are needed in Phase 1 (Steps 3–5).
 - **Decision:** Keep the `agents.policy_id -> policies.id` foreign key in place from Step 3, but allow `policy_id` to be nullable until Phase 2 enforces policy attachment.
 - **Consequences:** Phase 1 runs can be submitted and tested cleanly without prematurely implementing Phase 2 policy parsing.
+
+## ADR-004: Injectable `RunQueue`, Commit-Before-Enqueue, and Startup Crash Recovery
+- **Status:** Accepted (Phase 1, Step 4)
+- **Context:** `POST /runs` must schedule jobs on Redis/RQ without racing the worker or leaving orphaned `pending` rows on queue outages, and a crashed worker must not leave runs permanently stuck in `running`.
+- **Decision:** Define a `RunQueue` protocol injected via `create_app()` (backed by `RQRunQueue` in production); commit the `pending` run row before enqueueing and mark the run `failed` (`503`) if enqueueing fails; on worker startup, automatically transition any stale `running` runs to `failed` with a `run_lifecycle` audit event.
+- **Consequences:** API and worker tests run deterministically without a live Redis server while Docker Compose runs real Redis/RQ with safe crash recovery.

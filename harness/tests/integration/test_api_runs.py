@@ -8,7 +8,9 @@ from decimal import Decimal
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from app.db.models import Policy
+from app.db.models import Policy, Run, RunStatus
+from app.worker.jobs import execute_run
+from tests.conftest import RecordingRunQueue
 
 
 def test_healthz_ok(client: TestClient) -> None:
@@ -61,8 +63,11 @@ def test_register_and_list_agents(client: TestClient, db_session: Session) -> No
     assert list_resp.json()[0]["id"] == created["id"]
 
 
-def test_create_get_and_list_runs(client: TestClient) -> None:
-    """POST /runs persists a pending run and GET /runs/{id} returns it."""
+def test_create_get_and_list_runs(
+    client: TestClient,
+    run_queue: RecordingRunQueue,
+) -> None:
+    """POST /runs persists a pending run, enqueues it, and GET /runs/{id} returns it."""
     agent_resp = client.post(
         "/agents",
         json={"name": "runner-agent", "entrypoint": "agents/mock_agent/main.py"},
@@ -82,6 +87,7 @@ def test_create_get_and_list_runs(client: TestClient) -> None:
     assert Decimal(run_data["total_cost_usd"]) == Decimal("0")
     assert run_data["started_at"] is None
     assert run_data["completed_at"] is None
+    assert run_queue.enqueued_run_ids == [uuid.UUID(run_data["id"])]
 
     get_resp = client.get(f"/runs/{run_data['id']}")
     assert get_resp.status_code == 200
@@ -95,6 +101,63 @@ def test_create_get_and_list_runs(client: TestClient) -> None:
     empty_filter_resp = client.get("/runs", params={"status": "completed"})
     assert empty_filter_resp.status_code == 200
     assert empty_filter_resp.json() == []
+
+
+def test_submit_run_enqueues_and_worker_completes(
+    client: TestClient,
+    db_session: Session,
+    run_queue: RecordingRunQueue,
+) -> None:
+    """Submitting a run enqueues it and worker execution transitions it to completed."""
+    agent_resp = client.post(
+        "/agents",
+        json={"name": "e2e-agent", "entrypoint": "agents/mock_agent/main.py"},
+    )
+    assert agent_resp.status_code == 201
+
+    create_resp = client.post(
+        "/runs",
+        json={"agent_id": agent_resp.json()["id"], "task": "Process queued task"},
+    )
+    assert create_resp.status_code == 201
+    run_id = uuid.UUID(create_resp.json()["id"])
+    assert run_queue.enqueued_run_ids == [run_id]
+
+    execute_run(db_session, run_id)
+
+    get_resp = client.get(f"/runs/{run_id}")
+    assert get_resp.status_code == 200
+    body = get_resp.json()
+    assert body["status"] == "completed"
+    assert body["started_at"] is not None
+    assert body["completed_at"] is not None
+    assert body["output"]["task"] == "Process queued task"
+
+
+def test_create_run_marks_failed_when_queue_unavailable(
+    client: TestClient,
+    db_session: Session,
+    run_queue: RecordingRunQueue,
+) -> None:
+    """If enqueueing fails, POST /runs returns 503 and marks the run failed."""
+    agent_resp = client.post(
+        "/agents",
+        json={"name": "queue-fail-agent", "entrypoint": "agents/mock_agent/main.py"},
+    )
+    assert agent_resp.status_code == 201
+
+    run_queue.fail_with = RuntimeError("redis connection refused")
+    create_resp = client.post(
+        "/runs",
+        json={"agent_id": agent_resp.json()["id"], "task": "Should fail to enqueue"},
+    )
+    assert create_resp.status_code == 503
+
+    runs = list(db_session.query(Run).all())
+    assert len(runs) == 1
+    assert runs[0].status == RunStatus.FAILED.value
+    assert runs[0].error is not None
+    assert "redis connection refused" in runs[0].error
 
 
 def test_run_error_cases(client: TestClient) -> None:
