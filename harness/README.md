@@ -6,6 +6,13 @@ A self-hosted safety and control layer for AI agents. It runs agents in isolated
 ```bash
 cd harness
 docker compose up -d
+alembic upgrade head
+uvicorn app.api.main:create_app --factory --reload
+```
+
+Run tests:
+```bash
+pytest
 ```
 
 ## Architecture

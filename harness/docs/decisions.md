@@ -1,0 +1,19 @@
+# Architecture Decision Records
+
+## ADR-001: Synchronous SQLAlchemy 2.x Across API and Worker
+- **Status:** Accepted (Phase 1, Step 3)
+- **Context:** The spec warns against mixing sync and async DB code (Part K, Step 3). RQ workers and Alembic run synchronously, while FastAPI supports synchronous `def` endpoints in its worker threadpool.
+- **Decision:** Use synchronous SQLAlchemy 2.x (`psycopg` v3 driver) across `app/db`, `app/api`, `app/worker`, and Alembic.
+- **Consequences:** One shared `Session` interface everywhere with no async/sync mismatch bugs; easy migration to async later only if concurrency bottlenecks appear.
+
+## ADR-002: PostgreSQL Native Types With SQLite Test Variants
+- **Status:** Accepted (Phase 1, Step 3)
+- **Context:** Production uses PostgreSQL 16 (`JSONB`, `UUID`, `BIGSERIAL`, `NUMERIC(10,6)`), while fast unit and API tests benefit from running without requiring a live Docker daemon.
+- **Decision:** Define portable SQLAlchemy types with PostgreSQL variants (`JSON().with_variant(JSONB(), "postgresql")`, `BigInteger().with_variant(Integer(), "sqlite")`, `Uuid(as_uuid=True)`), and allow pointing `TEST_DATABASE_URL` at PostgreSQL for full integration runs.
+- **Consequences:** Alembic emits native PostgreSQL DDL in Postgres environments while unit/API tests and migration round-trip tests pass offline in one `pytest` command.
+
+## ADR-003: Nullable `agents.policy_id` During Phase 1
+- **Status:** Accepted (Phase 1, Step 3)
+- **Context:** The policy engine (`POST /policies` and validation) is scheduled for Phase 2 (Step 6), while `POST /runs` and agent registration are needed in Phase 1 (Steps 3–5).
+- **Decision:** Keep the `agents.policy_id -> policies.id` foreign key in place from Step 3, but allow `policy_id` to be nullable until Phase 2 enforces policy attachment.
+- **Consequences:** Phase 1 runs can be submitted and tested cleanly without prematurely implementing Phase 2 policy parsing.
