@@ -2,8 +2,9 @@
 
 A self-hosted safety and control layer for AI agents. It runs agents in isolated Docker containers, enforces policy rules on every action, logs everything to an append-only audit trail, evaluates outputs, pauses risky actions for human approval, and tracks costs.
 
-## Quickstart (coming in Phase 0 Step 2)
+## Quickstart
 ```bash
+cd harness
 docker compose up -d
 ```
 
