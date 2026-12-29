@@ -1,6 +1,12 @@
 """Worker package exports."""
 
-from app.worker.jobs import STUCK_RUN_ERROR, execute_run, process_run, recover_stuck_runs
+from app.worker.jobs import (
+    STUCK_RUN_ERROR,
+    execute_run,
+    process_run,
+    recover_stuck_runs,
+    run_in_sandbox,
+)
 from app.worker.queue import RUNS_QUEUE_NAME, RQRunQueue, RunQueue, get_queue
 from app.worker.state_machine import (
     VALID_TRANSITIONS,
@@ -20,6 +26,7 @@ __all__ = [
     "get_queue",
     "process_run",
     "recover_stuck_runs",
+    "run_in_sandbox",
     "transition_run",
     "validate_transition",
 ]

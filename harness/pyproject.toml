@@ -52,6 +52,10 @@ warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = false
 
+[[tool.mypy.overrides]]
+module = ["docker", "docker.*", "harness_sdk", "harness_sdk.*"]
+ignore_missing_imports = true
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["app*", "agents*"]

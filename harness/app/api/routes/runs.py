@@ -10,8 +10,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.schemas import RunCreate, RunResponse
-from app.db.models import Agent, Run, RunStatus
+from app.api.schemas import EventResponse, RunCreate, RunResponse
+from app.db.models import Agent, Event, Run, RunStatus
 from app.db.session import get_db
 from app.worker.queue import RunQueue, get_queue
 from app.worker.state_machine import transition_run
@@ -94,3 +94,20 @@ def get_run(
             detail=f"Run '{run_id}' not found",
         )
     return RunResponse.model_validate(run)
+
+
+@router.get("/{run_id}/events", response_model=list[EventResponse])
+def get_run_events(
+    run_id: uuid.UUID,
+    db: Annotated[Session, Depends(get_db)],
+) -> list[EventResponse]:
+    """Return the full ordered audit event timeline for a run."""
+    if db.get(Run, run_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Run '{run_id}' not found",
+        )
+
+    stmt = select(Event).where(Event.run_id == run_id).order_by(Event.seq.asc())
+    events = db.scalars(stmt).all()
+    return [EventResponse.model_validate(event) for event in events]

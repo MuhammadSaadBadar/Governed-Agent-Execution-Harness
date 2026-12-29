@@ -5,6 +5,7 @@ A self-hosted safety and control layer for AI agents. It runs agents in isolated
 ## Quickstart
 ```bash
 cd harness
+docker build -f agents/sandbox.Dockerfile -t harness-agent-sandbox:latest agents
 docker compose up -d
 ```
 
@@ -20,6 +21,9 @@ Run tests:
 ```bash
 pytest
 ```
+
+## Security Note
+Plain Docker containers share the host Linux kernel and are not a VM-grade isolation boundary. The sandbox layer sits behind a swappable `SandboxRuntime` interface so stronger runtimes such as gVisor (`runsc`) can be adopted without changing worker or API code.
 
 ## Architecture
 - **API**: FastAPI + PostgreSQL + Redis/RQ

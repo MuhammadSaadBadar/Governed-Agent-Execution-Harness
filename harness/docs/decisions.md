@@ -23,3 +23,9 @@
 - **Context:** `POST /runs` must schedule jobs on Redis/RQ without racing the worker or leaving orphaned `pending` rows on queue outages, and a crashed worker must not leave runs permanently stuck in `running`.
 - **Decision:** Define a `RunQueue` protocol injected via `create_app()` (backed by `RQRunQueue` in production); commit the `pending` run row before enqueueing and mark the run `failed` (`503`) if enqueueing fails; on worker startup, automatically transition any stale `running` runs to `failed` with a `run_lifecycle` audit event.
 - **Consequences:** API and worker tests run deterministically without a live Redis server while Docker Compose runs real Redis/RQ with safe crash recovery.
+
+## ADR-005: Docker Sandbox Security Boundaries and Event Validation
+- **Status:** Accepted (Phase 1, Step 5)
+- **Context:** Untrusted agents run inside ephemeral containers and emit JSONL events over a mounted per-run directory. Plain Docker shares the host kernel (Spec Part F4).
+- **Decision:** Enforce non-root execution (`1000:1000`), `network_mode="none"`, `read_only=True` root FS with a `noexec,nosuid` `/tmp` tmpfs, `cap_drop=["ALL"]`, `no-new-privileges`, memory/CPU/PID limits, wall-clock timeout kills, and guaranteed container removal in `DockerRuntime` behind the swappable `SandboxRuntime` protocol. Validate every ingested JSONL event against strict Pydantic v2 schemas (`extra="forbid"`) on the trusted worker side.
+- **Consequences:** Plain Docker reduces blast radius for MVP development while remaining honest about shared-kernel limits; a stronger runtime such as gVisor (`runsc`) can be swapped in behind `SandboxRuntime` without changing worker or API code.

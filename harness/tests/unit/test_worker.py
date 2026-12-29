@@ -28,7 +28,11 @@ def test_execute_run_completes_and_logs_lifecycle_events(db_session: Session) ->
     """execute_run transitions pending -> running -> completed with output and events."""
     run = _create_agent_and_run(db_session, name="exec-agent", task="hello world")
 
-    completed = execute_run(db_session, run.id)
+    completed = execute_run(
+        db_session,
+        run.id,
+        executor=lambda active_run: {"status": "ok", "task": active_run.task},
+    )
 
     assert completed.status == RunStatus.COMPLETED.value
     assert completed.started_at is not None

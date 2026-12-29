@@ -1,18 +1,28 @@
-"""Background worker job handlers and startup crash recovery."""
+"""Background worker job handlers, sandbox orchestration, and crash recovery."""
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import structlog
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.audit.ingestor import ingest_jsonl_events
 from app.config import Settings, configure_logging
-from app.db.models import Run, RunStatus
+from app.db.models import Agent, Run, RunStatus
 from app.db.session import create_db_engine, create_session_factory
+from app.sandbox.docker_runtime import DockerRuntime
+from app.sandbox.interface import (
+    SandboxExecutionError,
+    SandboxRuntime,
+    SandboxSpec,
+    SandboxTimeoutError,
+)
 from app.worker.state_machine import transition_run
 
 logger = structlog.get_logger(__name__)
@@ -22,13 +32,62 @@ STUCK_RUN_ERROR = "worker_crashed_before_completion"
 RunExecutor = Callable[[Run], dict[str, Any]]
 
 
-def _default_step4_executor(run: Run) -> dict[str, Any]:
-    """Placeholder run executor for Phase 1 Step 4 (replaced by sandbox in Step 5)."""
-    return {
-        "status": "ok",
-        "message": "Run processed by worker (Step 4 placeholder)",
-        "task": run.task,
-    }
+def _read_sandbox_output(output_file: Path, stdout: str, exit_code: int) -> dict[str, Any]:
+    """Read structured JSON output from the sandbox run directory if present."""
+    if output_file.exists():
+        raw = json.loads(output_file.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError("Sandbox output.json must contain a JSON object")
+        return raw
+    return {"exit_code": exit_code, "stdout": stdout.strip()}
+
+
+def run_in_sandbox(
+    db: Session,
+    run: Run,
+    agent: Agent,
+    runtime: SandboxRuntime,
+    settings: Settings,
+) -> dict[str, Any]:
+    """Run an agent in an ephemeral sandbox, enforce timeout, ingest events, and clean up."""
+    events_dir = Path(settings.runs_dir) / str(run.id)
+    events_dir.mkdir(parents=True, exist_ok=True)
+
+    spec = SandboxSpec(
+        run_id=run.id,
+        image=settings.sandbox_image,
+        entrypoint=agent.entrypoint,
+        task=run.task,
+        events_dir=events_dir,
+        timeout_s=settings.sandbox_timeout_s,
+        memory_mb=settings.sandbox_memory_mb,
+        cpus=settings.sandbox_cpus,
+        network_mode="none",
+    )
+
+    handle = runtime.start(spec)
+    try:
+        result = runtime.wait(handle, timeout_s=spec.timeout_s)
+        if result.timed_out:
+            runtime.kill(handle)
+    finally:
+        runtime.cleanup(handle)
+
+    events_file = events_dir / "events.jsonl"
+    ingest_jsonl_events(db, run.id, events_file)
+    db.commit()
+
+    if result.timed_out:
+        raise SandboxTimeoutError(f"Sandbox timed out after {spec.timeout_s}s for run '{run.id}'")
+
+    if result.exit_code != 0:
+        raise SandboxExecutionError(
+            f"Sandbox exited with code {result.exit_code}: {result.stderr.strip()}",
+            exit_code=result.exit_code,
+            stderr=result.stderr,
+        )
+
+    return _read_sandbox_output(events_dir / "output.json", result.stdout, result.exit_code)
 
 
 def recover_stuck_runs(db: Session) -> list[uuid.UUID]:
@@ -58,22 +117,32 @@ def execute_run(
     db: Session,
     run_id: uuid.UUID,
     *,
+    runtime: SandboxRuntime | None = None,
+    settings: Settings | None = None,
     executor: RunExecutor | None = None,
 ) -> Run:
     """Execute a pending run through `pending -> running -> completed` (or `failed`)."""
-    run_fn = executor or _default_step4_executor
     structlog.contextvars.bind_contextvars(run_id=str(run_id))
     try:
         run = db.get(Run, run_id)
         if run is None:
             raise LookupError(f"Run '{run_id}' not found")
 
+        agent = db.get(Agent, run.agent_id)
+        if agent is None:
+            raise LookupError(f"Agent '{run.agent_id}' not found for run '{run_id}'")
+
         transition_run(db, run, RunStatus.RUNNING)
         db.commit()
         logger.info("run_execution_started", agent_id=str(run.agent_id))
 
         try:
-            output = run_fn(run)
+            if executor is not None:
+                output = executor(run)
+            else:
+                resolved_settings = settings or Settings()
+                resolved_runtime: SandboxRuntime = runtime or DockerRuntime()
+                output = run_in_sandbox(db, run, agent, resolved_runtime, resolved_settings)
         except Exception as exc:
             db.rollback()
             failed_run = db.get(Run, run_id)
@@ -93,7 +162,7 @@ def execute_run(
 
 
 def process_run(run_id_str: str) -> str:
-    """RQ job entrypoint that loads Settings, executes the run, and returns final status."""
+    """RQ job entrypoint that loads Settings, runs the sandbox, and returns final status."""
     settings = Settings()
     configure_logging(settings.log_level)
 
@@ -101,7 +170,7 @@ def process_run(run_id_str: str) -> str:
     session_factory = create_session_factory(engine)
     session = session_factory()
     try:
-        run = execute_run(session, uuid.UUID(run_id_str))
+        run = execute_run(session, uuid.UUID(run_id_str), settings=settings)
         return run.status
     finally:
         session.close()

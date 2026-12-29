@@ -69,3 +69,17 @@ class RunResponse(BaseModel):
     total_latency_ms: int | None
     error: str | None
     parent_run_id: uuid.UUID | None
+
+
+class EventResponse(BaseModel):
+    """Serialized audit trail event belonging to a run."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    run_id: uuid.UUID
+    seq: int
+    timestamp: datetime
+    event_type: str
+    payload: dict[str, Any]
+    policy_decision: str | None
