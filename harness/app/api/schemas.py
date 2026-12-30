@@ -10,6 +10,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.db.models import RunStatus
+from app.policy.models import PolicyConfig
 
 
 class HealthResponse(BaseModel):
@@ -42,6 +43,24 @@ class AgentResponse(BaseModel):
     framework: str
     policy_id: uuid.UUID | None
     eval_suite_id: uuid.UUID | None
+    created_at: datetime
+
+
+class AgentPolicyAttach(BaseModel):
+    """Request payload for attaching a policy version to an existing agent."""
+
+    policy_id: uuid.UUID
+
+
+class PolicyResponse(BaseModel):
+    """Serialized representation of an immutable, versioned policy."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str
+    version: int
+    config: PolicyConfig
     created_at: datetime
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from typing import Annotated
 
 import structlog
@@ -10,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.schemas import AgentCreate, AgentResponse
+from app.api.schemas import AgentCreate, AgentPolicyAttach, AgentResponse
 from app.db.models import Agent, Policy
 from app.db.session import get_db
 
@@ -59,3 +60,34 @@ def list_agents(db: Annotated[Session, Depends(get_db)]) -> list[AgentResponse]:
     stmt = select(Agent).order_by(Agent.created_at.desc())
     agents = db.scalars(stmt).all()
     return [AgentResponse.model_validate(agent) for agent in agents]
+
+
+@router.put("/{agent_id}/policy", response_model=AgentResponse)
+def attach_agent_policy(
+    agent_id: uuid.UUID,
+    payload: AgentPolicyAttach,
+    db: Annotated[Session, Depends(get_db)],
+) -> AgentResponse:
+    """Attach an existing policy version to a registered agent."""
+    agent = db.get(Agent, agent_id)
+    if agent is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Agent '{agent_id}' not found",
+        )
+
+    if db.get(Policy, payload.policy_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Policy '{payload.policy_id}' not found",
+        )
+
+    agent.policy_id = payload.policy_id
+    db.commit()
+    db.refresh(agent)
+    logger.info(
+        "agent_policy_attached",
+        agent_id=str(agent.id),
+        policy_id=str(agent.policy_id),
+    )
+    return AgentResponse.model_validate(agent)

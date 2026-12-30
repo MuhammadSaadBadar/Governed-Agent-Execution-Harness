@@ -29,3 +29,9 @@
 - **Context:** Untrusted agents run inside ephemeral containers and emit JSONL events over a mounted per-run directory. Plain Docker shares the host kernel (Spec Part F4).
 - **Decision:** Enforce non-root execution (`1000:1000`), `network_mode="none"`, `read_only=True` root FS with a `noexec,nosuid` `/tmp` tmpfs, `cap_drop=["ALL"]`, `no-new-privileges`, memory/CPU/PID limits, wall-clock timeout kills, and guaranteed container removal in `DockerRuntime` behind the swappable `SandboxRuntime` protocol. Validate every ingested JSONL event against strict Pydantic v2 schemas (`extra="forbid"`) on the trusted worker side.
 - **Consequences:** Plain Docker reduces blast radius for MVP development while remaining honest about shared-kernel limits; a stronger runtime such as gVisor (`runsc`) can be swapped in behind `SandboxRuntime` without changing worker or API code.
+
+## ADR-006: Pure Policy Engine and Immutable Auto-Incremented Versions
+- **Status:** Accepted (Phase 2, Step 6)
+- **Context:** Policies must be versioned, immutable, default-deny, easy to unit-test, and accepted in either YAML or JSON format (Spec Part E).
+- **Decision:** Keep `app/policy/` completely free of DB/HTTP imports (`evaluate(policy, action) -> Decision` is pure logic), validate all documents with strict Pydantic v2 (`extra="forbid"`), and auto-increment `version` per policy `name` on `POST /policies` without ever mutating prior versions.
+- **Consequences:** Audit logs referencing `policy@vN` always map to an immutable rule snapshot, and both JSON and YAML uploads share the exact same validation path.
