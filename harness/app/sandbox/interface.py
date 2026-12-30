@@ -9,8 +9,10 @@ from typing import Protocol
 
 CONTAINER_EVENTS_DIR = "/run_events"
 CONTAINER_DATA_DIR = "/data"
+CONTAINER_POLICY_DIR = "/run_policy"
 CONTAINER_EVENTS_FILE = f"{CONTAINER_EVENTS_DIR}/events.jsonl"
 CONTAINER_OUTPUT_FILE = f"{CONTAINER_EVENTS_DIR}/output.json"
+CONTAINER_POLICY_FILE = f"{CONTAINER_POLICY_DIR}/policy.json"
 
 
 class SandboxError(RuntimeError):
@@ -44,6 +46,7 @@ class SandboxSpec:
     cpus: float = 0.5
     network_mode: str = "none"
     data_dir: Path | None = None
+    policy_dir: Path | None = None
     extra_env: dict[str, str] = field(default_factory=dict)
 
 

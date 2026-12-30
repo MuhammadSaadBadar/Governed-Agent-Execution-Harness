@@ -1,7 +1,10 @@
 """Minimal stdlib-only SDK used by agents running inside the sandbox container.
 
-Reads `HARNESS_RUN_ID`, `HARNESS_TASK`, `HARNESS_EVENTS_FILE`, and `HARNESS_OUTPUT_FILE`
-from the environment and appends JSONL event records matching Spec Part D3.
+Reads `HARNESS_RUN_ID`, `HARNESS_TASK`, `HARNESS_EVENTS_FILE`, `HARNESS_OUTPUT_FILE`,
+and optional read-only `HARNESS_POLICY_FILE` from the environment. Pre-checks tool
+and model calls against the mounted policy snapshot so deny-listed actions never
+execute inside the sandbox; the trusted worker still authoritatively re-validates
+every emitted event.
 """
 
 from __future__ import annotations
@@ -9,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -33,6 +37,73 @@ def _events_file_path() -> Path:
 
 def _output_file_path() -> Path:
     return Path(os.environ.get("HARNESS_OUTPUT_FILE", DEFAULT_OUTPUT_FILE))
+
+
+def _load_policy_config() -> dict[str, Any] | None:
+    """Load the read-only policy config snapshot if `HARNESS_POLICY_FILE` is set."""
+    policy_file = os.environ.get("HARNESS_POLICY_FILE")
+    if not policy_file:
+        return None
+    path = Path(policy_file)
+    if not path.exists():
+        return None
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(raw, dict) and isinstance(raw.get("config"), dict):
+        config_dict: dict[str, Any] = raw["config"]
+        return config_dict
+    if isinstance(raw, dict):
+        return raw
+    return None
+
+
+def _count_prior_tool_calls() -> int:
+    """Count tool_call records already emitted in this run's events file."""
+    events_path = _events_file_path()
+    if not events_path.exists():
+        return 0
+    count = 0
+    with events_path.open("r", encoding="utf-8") as handle:
+        for line in handle:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                record = json.loads(stripped)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(record, dict) and record.get("event_type") == "tool_call":
+                count += 1
+    return count
+
+
+def _precheck_tool(policy_cfg: dict[str, Any], tool: str) -> tuple[str, str]:
+    """Evaluate a tool call against the mounted read-only policy snapshot."""
+    limits = policy_cfg.get("limits") or {}
+    max_tool_calls = limits.get("max_tool_calls")
+    if isinstance(max_tool_calls, int) and _count_prior_tool_calls() >= max_tool_calls:
+        return ("denied", "limit_exceeded")
+
+    tools = policy_cfg.get("tools") or {}
+    deny = tools.get("deny") or []
+    require_approval = tools.get("require_approval") or []
+    allow = tools.get("allow") or []
+
+    if tool in deny:
+        return ("denied", "tool in deny list")
+    if tool in require_approval:
+        return ("requires_approval", "tool requires human approval")
+    if tool in allow:
+        return ("allowed", "tool in allow list")
+    return ("denied", "default deny: tool not in allow list")
+
+
+def _precheck_model(policy_cfg: dict[str, Any], model: str) -> tuple[str, str]:
+    """Evaluate a model call against the mounted read-only policy snapshot."""
+    models = policy_cfg.get("models") or {}
+    allow = models.get("allow") or []
+    if model in allow:
+        return ("allowed", "model in allow list")
+    return ("denied", "default deny: model not in allow list")
 
 
 def emit_event(
@@ -63,26 +134,75 @@ def tool_call(
     tool: str,
     arguments: dict[str, Any] | None = None,
     *,
+    executor: Callable[[], str] | None = None,
     result: str | None = None,
     status: str = "ok",
 ) -> dict[str, Any]:
-    """Record a tool call through the harness SDK and return a structured result."""
+    """Pre-check policy, optionally execute a tool, and emit a `tool_call` event.
+
+    When denied or awaiting approval by the mounted policy snapshot, `executor` is
+    never invoked.
+    """
     started = time.perf_counter()
     args = dict(arguments) if arguments is not None else {}
-    rendered_result = (
-        result if result is not None else f"stubbed result for {tool}({json.dumps(args)})"
-    )
-    latency_ms = max(0, int((time.perf_counter() - started) * 1000))
 
-    payload: dict[str, Any] = {
+    policy_cfg = _load_policy_config()
+    decision: str | None = None
+    reason: str | None = None
+    if policy_cfg is not None:
+        decision, reason = _precheck_tool(policy_cfg, tool)
+
+    if decision in ("denied", "requires_approval"):
+        rendered_result = f"blocked ({decision}): {reason}"
+        latency_ms = max(0, int((time.perf_counter() - started) * 1000))
+        emit_event(
+            "tool_call",
+            {
+                "tool": tool,
+                "arguments": args,
+                "result": rendered_result,
+                "latency_ms": latency_ms,
+                "status": "error",
+            },
+            policy_decision=decision,
+        )
+        return {
+            "tool": tool,
+            "status": decision,
+            "blocked": True,
+            "executed": False,
+            "policy_decision": decision,
+            "reason": reason,
+            "result": rendered_result,
+        }
+
+    if executor is not None:
+        rendered_result = str(executor())
+    elif result is not None:
+        rendered_result = result
+    else:
+        rendered_result = f"stubbed result for {tool}({json.dumps(args)})"
+
+    latency_ms = max(0, int((time.perf_counter() - started) * 1000))
+    emit_event(
+        "tool_call",
+        {
+            "tool": tool,
+            "arguments": args,
+            "result": rendered_result,
+            "latency_ms": latency_ms,
+            "status": status,
+        },
+        policy_decision=decision,
+    )
+    return {
         "tool": tool,
-        "arguments": args,
-        "result": rendered_result,
-        "latency_ms": latency_ms,
         "status": status,
+        "blocked": False,
+        "executed": True,
+        "policy_decision": decision,
+        "result": rendered_result,
     }
-    emit_event("tool_call", payload)
-    return {"tool": tool, "status": status, "result": rendered_result}
 
 
 def model_call(
@@ -91,31 +211,71 @@ def model_call(
     *,
     temperature: float = 0.2,
     response_text: str | None = None,
+    executor: Callable[[], str] | None = None,
 ) -> dict[str, Any]:
-    """Record a model call through the harness SDK and return a stubbed completion."""
+    """Pre-check policy, optionally run a model call, and emit a `model_call` event."""
     started = time.perf_counter()
+
+    policy_cfg = _load_policy_config()
+    decision: str | None = None
+    reason: str | None = None
+    if policy_cfg is not None:
+        decision, reason = _precheck_model(policy_cfg, model)
+
+    if decision == "denied":
+        latency_ms = max(0, int((time.perf_counter() - started) * 1000))
+        emit_event(
+            "model_call",
+            {
+                "model": model,
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "cost_usd": 0.0,
+                "latency_ms": latency_ms,
+                "temperature": temperature,
+            },
+            policy_decision="denied",
+        )
+        return {
+            "model": model,
+            "content": "",
+            "blocked": True,
+            "executed": False,
+            "policy_decision": "denied",
+            "reason": reason,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+        }
+
     prompt_chars = sum(len(str(msg.get("content", ""))) for msg in messages)
     prompt_tokens = max(1, prompt_chars // 4)
-    reply = (
-        response_text
-        if response_text is not None
-        else f"[stub:{model}] completed response for {len(messages)} message(s)"
-    )
+    if executor is not None:
+        reply = str(executor())
+    elif response_text is not None:
+        reply = response_text
+    else:
+        reply = f"[stub:{model}] completed response for {len(messages)} message(s)"
     completion_tokens = max(1, len(reply) // 4)
     latency_ms = max(0, int((time.perf_counter() - started) * 1000))
 
-    payload: dict[str, Any] = {
-        "model": model,
-        "prompt_tokens": prompt_tokens,
-        "completion_tokens": completion_tokens,
-        "cost_usd": 0.0,
-        "latency_ms": latency_ms,
-        "temperature": temperature,
-    }
-    emit_event("model_call", payload)
+    emit_event(
+        "model_call",
+        {
+            "model": model,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "cost_usd": 0.0,
+            "latency_ms": latency_ms,
+            "temperature": temperature,
+        },
+        policy_decision=decision,
+    )
     return {
         "model": model,
         "content": reply,
+        "blocked": False,
+        "executed": True,
+        "policy_decision": decision,
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
     }

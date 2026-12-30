@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     groq_api_key: str | None = None
     openrouter_api_key: str | None = None
 
+    # Policy
+    policy_abort_on_deny: bool = True
+
     # App
     app_host: str = "0.0.0.0"
     app_port: int = 8000

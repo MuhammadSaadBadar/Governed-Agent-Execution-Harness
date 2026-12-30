@@ -1,5 +1,10 @@
 """Worker package exports."""
 
+from app.worker.enforcement import (
+    EnforcementSummary,
+    PolicyViolationError,
+    enforce_and_ingest_events,
+)
 from app.worker.jobs import (
     STUCK_RUN_ERROR,
     execute_run,
@@ -16,12 +21,15 @@ from app.worker.state_machine import (
 )
 
 __all__ = [
+    "EnforcementSummary",
     "InvalidStateTransitionError",
+    "PolicyViolationError",
     "RUNS_QUEUE_NAME",
     "RQRunQueue",
     "RunQueue",
     "STUCK_RUN_ERROR",
     "VALID_TRANSITIONS",
+    "enforce_and_ingest_events",
     "execute_run",
     "get_queue",
     "process_run",

@@ -15,6 +15,8 @@ from app.sandbox.interface import (
     CONTAINER_EVENTS_DIR,
     CONTAINER_EVENTS_FILE,
     CONTAINER_OUTPUT_FILE,
+    CONTAINER_POLICY_DIR,
+    CONTAINER_POLICY_FILE,
     SandboxError,
     SandboxSpec,
 )
@@ -88,6 +90,7 @@ def test_build_container_kwargs_enforces_part_f1_controls(tmp_path: Path) -> Non
     """All Spec Part F1 security settings are applied on container launch."""
     events_dir = tmp_path / "run_events"
     data_dir = tmp_path / "readonly_data"
+    policy_dir = tmp_path / "readonly_policy"
     run_id = uuid.uuid4()
 
     spec = SandboxSpec(
@@ -101,6 +104,7 @@ def test_build_container_kwargs_enforces_part_f1_controls(tmp_path: Path) -> Non
         cpus=0.5,
         network_mode="none",
         data_dir=data_dir,
+        policy_dir=policy_dir,
     )
     kwargs = build_container_kwargs(spec)
 
@@ -122,6 +126,7 @@ def test_build_container_kwargs_enforces_part_f1_controls(tmp_path: Path) -> Non
     volumes = kwargs["volumes"]
     assert volumes[str(events_dir.resolve())] == {"bind": CONTAINER_EVENTS_DIR, "mode": "rw"}
     assert volumes[str(data_dir.resolve())] == {"bind": CONTAINER_DATA_DIR, "mode": "ro"}
+    assert volumes[str(policy_dir.resolve())] == {"bind": CONTAINER_POLICY_DIR, "mode": "ro"}
     assert all("docker.sock" not in host_path for host_path in volumes)
 
     env = kwargs["environment"]
@@ -129,6 +134,7 @@ def test_build_container_kwargs_enforces_part_f1_controls(tmp_path: Path) -> Non
     assert env["HARNESS_TASK"] == "inspect docs"
     assert env["HARNESS_EVENTS_FILE"] == CONTAINER_EVENTS_FILE
     assert env["HARNESS_OUTPUT_FILE"] == CONTAINER_OUTPUT_FILE
+    assert env["HARNESS_POLICY_FILE"] == CONTAINER_POLICY_FILE
 
 
 def test_build_container_kwargs_rejects_host_network(tmp_path: Path) -> None:

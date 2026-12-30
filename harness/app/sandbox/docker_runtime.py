@@ -20,6 +20,8 @@ from app.sandbox.interface import (
     CONTAINER_EVENTS_DIR,
     CONTAINER_EVENTS_FILE,
     CONTAINER_OUTPUT_FILE,
+    CONTAINER_POLICY_DIR,
+    CONTAINER_POLICY_FILE,
     SandboxError,
     SandboxHandle,
     SandboxResult,
@@ -57,6 +59,12 @@ def build_container_kwargs(spec: SandboxSpec) -> dict[str, Any]:
             raise SandboxError("Mounting the Docker socket into a sandbox is forbidden")
         volumes[data_host_path] = {"bind": CONTAINER_DATA_DIR, "mode": "ro"}
 
+    if spec.policy_dir is not None:
+        policy_host_path = str(spec.policy_dir.resolve())
+        if "docker.sock" in policy_host_path:
+            raise SandboxError("Mounting the Docker socket into a sandbox is forbidden")
+        volumes[policy_host_path] = {"bind": CONTAINER_POLICY_DIR, "mode": "ro"}
+
     environment: dict[str, str] = {
         **spec.extra_env,
         "HARNESS_RUN_ID": str(spec.run_id),
@@ -64,6 +72,8 @@ def build_container_kwargs(spec: SandboxSpec) -> dict[str, Any]:
         "HARNESS_EVENTS_FILE": CONTAINER_EVENTS_FILE,
         "HARNESS_OUTPUT_FILE": CONTAINER_OUTPUT_FILE,
     }
+    if spec.policy_dir is not None:
+        environment["HARNESS_POLICY_FILE"] = CONTAINER_POLICY_FILE
 
     command: list[str] | None = ["python", spec.entrypoint] if spec.entrypoint else None
 

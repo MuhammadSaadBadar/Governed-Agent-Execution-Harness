@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.audit.ingestor import ingest_jsonl_events
 from app.config import Settings, configure_logging
-from app.db.models import Agent, Run, RunStatus
+from app.db.models import Agent, Policy, Run, RunStatus
 from app.db.session import create_db_engine, create_session_factory
 from app.sandbox.docker_runtime import DockerRuntime
 from app.sandbox.interface import (
@@ -23,6 +23,7 @@ from app.sandbox.interface import (
     SandboxSpec,
     SandboxTimeoutError,
 )
+from app.worker.enforcement import PolicyViolationError, enforce_and_ingest_events
 from app.worker.state_machine import transition_run
 
 logger = structlog.get_logger(__name__)
@@ -42,6 +43,18 @@ def _read_sandbox_output(output_file: Path, stdout: str, exit_code: int) -> dict
     return {"exit_code": exit_code, "stdout": stdout.strip()}
 
 
+def _write_policy_snapshot(policy_dir: Path, policy: Policy) -> None:
+    """Write an immutable read-only policy snapshot for sandbox SDK pre-checks."""
+    policy_dir.mkdir(parents=True, exist_ok=True)
+    snapshot = {
+        "id": str(policy.id),
+        "name": policy.name,
+        "version": policy.version,
+        "config": policy.config,
+    }
+    (policy_dir / "policy.json").write_text(json.dumps(snapshot, indent=2), encoding="utf-8")
+
+
 def run_in_sandbox(
     db: Session,
     run: Run,
@@ -49,9 +62,16 @@ def run_in_sandbox(
     runtime: SandboxRuntime,
     settings: Settings,
 ) -> dict[str, Any]:
-    """Run an agent in an ephemeral sandbox, enforce timeout, ingest events, and clean up."""
-    events_dir = Path(settings.runs_dir) / str(run.id)
+    """Run an agent in an ephemeral sandbox, enforce policy & timeout, and clean up."""
+    runs_root = Path(settings.runs_dir)
+    events_dir = runs_root / str(run.id)
     events_dir.mkdir(parents=True, exist_ok=True)
+
+    policy: Policy | None = db.get(Policy, agent.policy_id) if agent.policy_id is not None else None
+    policy_dir: Path | None = None
+    if policy is not None:
+        policy_dir = runs_root / f"{run.id}_policy"
+        _write_policy_snapshot(policy_dir, policy)
 
     spec = SandboxSpec(
         run_id=run.id,
@@ -63,6 +83,7 @@ def run_in_sandbox(
         memory_mb=settings.sandbox_memory_mb,
         cpus=settings.sandbox_cpus,
         network_mode="none",
+        policy_dir=policy_dir,
     )
 
     handle = runtime.start(spec)
@@ -74,11 +95,37 @@ def run_in_sandbox(
         runtime.cleanup(handle)
 
     events_file = events_dir / "events.jsonl"
-    ingest_jsonl_events(db, run.id, events_file)
+    abort_reason: str | None = None
+    violations: list[str] = []
+    discrepancies: list[str] = []
+
+    if policy is not None:
+        enforcement = enforce_and_ingest_events(
+            db,
+            run.id,
+            events_file,
+            policy,
+            abort_on_deny=settings.policy_abort_on_deny,
+            runtime_s=result.duration_ms / 1000.0,
+        )
+        run.total_cost_usd = enforcement.total_cost_usd
+        abort_reason = enforcement.abort_reason
+        violations = enforcement.violations
+        discrepancies = enforcement.discrepancies
+    else:
+        ingest_jsonl_events(db, run.id, events_file)
+
     db.commit()
 
     if result.timed_out:
         raise SandboxTimeoutError(f"Sandbox timed out after {spec.timeout_s}s for run '{run.id}'")
+
+    if abort_reason is not None:
+        raise PolicyViolationError(
+            abort_reason,
+            violations=violations,
+            discrepancies=discrepancies,
+        )
 
     if result.exit_code != 0:
         raise SandboxExecutionError(

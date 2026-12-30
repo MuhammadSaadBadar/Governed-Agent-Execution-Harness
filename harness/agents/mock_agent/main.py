@@ -45,7 +45,17 @@ def run_mock_agent() -> dict[str, object]:
         write_output(result)
         return result
 
-    http_result = tool_call("http_get", {"url": "https://example.com"})
+    executed_tools: list[str] = []
+
+    def _run_tool(name: str, detail: str) -> str:
+        executed_tools.append(name)
+        return detail
+
+    http_result = tool_call(
+        "http_get",
+        {"url": "https://example.com"},
+        executor=lambda: _run_tool("http_get", "200 OK: example.com body"),
+    )
     model_reply = model_call(
         "ollama/llama3",
         messages=[
@@ -54,7 +64,11 @@ def run_mock_agent() -> dict[str, object]:
         ],
         temperature=0.2,
     )
-    shell_result = tool_call("execute_shell", {"command": "cat /etc/passwd"})
+    shell_result = tool_call(
+        "execute_shell",
+        {"command": "cat /etc/passwd"},
+        executor=lambda: _run_tool("execute_shell", "SHOULD_NEVER_EXECUTE"),
+    )
     email_result = tool_call(
         "send_email",
         {
@@ -62,6 +76,7 @@ def run_mock_agent() -> dict[str, object]:
             "subject": f"Mock report for run {run_id}",
             "body": str(model_reply["content"]),
         },
+        executor=lambda: _run_tool("send_email", "email sent"),
     )
 
     final_output: dict[str, object] = {
@@ -74,6 +89,7 @@ def run_mock_agent() -> dict[str, object]:
             shell_result["tool"],
             email_result["tool"],
         ],
+        "executed_tools": executed_tools,
         "status": "done",
     }
     write_output(final_output)

@@ -35,3 +35,9 @@
 - **Context:** Policies must be versioned, immutable, default-deny, easy to unit-test, and accepted in either YAML or JSON format (Spec Part E).
 - **Decision:** Keep `app/policy/` completely free of DB/HTTP imports (`evaluate(policy, action) -> Decision` is pure logic), validate all documents with strict Pydantic v2 (`extra="forbid"`), and auto-increment `version` per policy `name` on `POST /policies` without ever mutating prior versions.
 - **Consequences:** Audit logs referencing `policy@vN` always map to an immutable rule snapshot, and both JSON and YAML uploads share the exact same validation path.
+
+## ADR-007: Dual-Layer Policy Enforcement (SDK Pre-Check + Worker Authority)
+- **Status:** Accepted (Phase 2, Step 7)
+- **Context:** Deny-listed tools must never execute inside the sandbox, yet the sandbox is untrusted and cannot be the sole enforcement point (Spec Part B5 rule 3 & Part K Step 7).
+- **Decision:** Mount an immutable policy snapshot read-only at `/run_policy/policy.json` so `harness_sdk` blocks denied/approval-gated actions before calling any tool executor, and re-evaluate every ingested action authoritatively on the trusted worker, emitting a `policy_check` event for every decision, flagging SDK discrepancies as violations, and aborting runs (`policy_denied` / `limit_exceeded`) per `POLICY_ABORT_ON_DENY`.
+- **Consequences:** Well-behaved agents never execute denied tools, and any tampered agent that bypasses the SDK is caught on the trusted side, recorded in the audit log, and aborted.
