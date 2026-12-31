@@ -8,6 +8,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 COPY harness_sdk ./harness_sdk
 COPY mock_agent ./mock_agent
+COPY eval_assert ./eval_assert
 
 RUN useradd -m -u 1000 sandbox
 USER sandbox

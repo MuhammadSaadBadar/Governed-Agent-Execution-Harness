@@ -56,6 +56,11 @@ disallow_untyped_defs = false
 module = ["docker", "docker.*", "harness_sdk", "yaml"]
 ignore_missing_imports = true
 
+[[tool.mypy.overrides]]
+module = ["litellm", "litellm.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["app*", "agents*"]

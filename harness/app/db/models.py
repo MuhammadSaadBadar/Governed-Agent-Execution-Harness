@@ -11,6 +11,7 @@ from typing import Any
 from sqlalchemy import (
     JSON,
     BigInteger,
+    Boolean,
     DateTime,
     ForeignKey,
     Index,
@@ -81,7 +82,11 @@ class Agent(Base):
         ForeignKey("policies.id"),
         nullable=True,
     )
-    eval_suite_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    eval_suite_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("eval_suites.id"),
+        nullable=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -90,6 +95,7 @@ class Agent(Base):
     )
 
     policy: Mapped[Policy | None] = relationship(back_populates="agents")
+    eval_suite: Mapped[EvalSuite | None] = relationship(back_populates="agents")
     runs: Mapped[list[Run]] = relationship(back_populates="agent")
 
 
@@ -138,6 +144,7 @@ class Run(Base):
 
     agent: Mapped[Agent] = relationship(back_populates="runs")
     events: Mapped[list[Event]] = relationship(back_populates="run", order_by="Event.seq")
+    eval_results: Mapped[list[EvalResult]] = relationship(back_populates="run")
     parent_run: Mapped[Run | None] = relationship(remote_side="Run.id")
 
 
@@ -168,3 +175,59 @@ class Event(Base):
     policy_decision: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
     run: Mapped[Run] = relationship(back_populates="events")
+
+
+class EvalSuite(Base):
+    """Named collection of weighted evaluator criteria and pass threshold (Spec Part D1 & H2)."""
+
+    __tablename__ = "eval_suites"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    criteria: Mapped[list[dict[str, Any]]] = mapped_column(JSONType, nullable=False)
+    pass_threshold: Mapped[Decimal] = mapped_column(
+        Numeric(5, 4),
+        nullable=False,
+        default=Decimal("0.8000"),
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        server_default=func.now(),
+    )
+
+    agents: Mapped[list[Agent]] = relationship(back_populates="eval_suite")
+    results: Mapped[list[EvalResult]] = relationship(back_populates="suite")
+
+
+class EvalResult(Base):
+    """Recorded evaluation outcome for a run scored against an eval suite (Spec Part D1)."""
+
+    __tablename__ = "eval_results"
+    __table_args__ = (Index("ix_eval_results_run_id", "run_id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("runs.id"),
+        nullable=False,
+    )
+    suite_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("eval_suites.id"),
+        nullable=False,
+    )
+    passed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    score: Mapped[Decimal] = mapped_column(Numeric(5, 4), nullable=False)
+    details: Mapped[dict[str, Any]] = mapped_column(JSONType, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        server_default=func.now(),
+    )
+
+    run: Mapped[Run] = relationship(back_populates="eval_results")
+    suite: Mapped[EvalSuite] = relationship(back_populates="results")

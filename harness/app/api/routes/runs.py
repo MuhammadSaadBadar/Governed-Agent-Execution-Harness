@@ -10,9 +10,18 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.schemas import EventResponse, RunCreate, RunResponse
-from app.db.models import Agent, Event, Run, RunStatus
+from app.api.routes.evals import get_eval_registry
+from app.api.schemas import (
+    EvalResultResponse,
+    EventResponse,
+    RunCreate,
+    RunEvaluateRequest,
+    RunResponse,
+)
+from app.db.models import Agent, EvalSuite, Event, Run, RunStatus
 from app.db.session import get_db
+from app.eval.registry import EvaluatorRegistry
+from app.eval.runner import evaluate_run
 from app.worker.queue import RunQueue, get_queue
 from app.worker.state_machine import transition_run
 
@@ -111,3 +120,30 @@ def get_run_events(
     stmt = select(Event).where(Event.run_id == run_id).order_by(Event.seq.asc())
     events = db.scalars(stmt).all()
     return [EventResponse.model_validate(event) for event in events]
+
+
+@router.post(
+    "/{run_id}/evaluate",
+    response_model=EvalResultResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def trigger_run_evaluation(
+    run_id: uuid.UUID,
+    payload: RunEvaluateRequest,
+    db: Annotated[Session, Depends(get_db)],
+    registry: Annotated[EvaluatorRegistry, Depends(get_eval_registry)],
+) -> EvalResultResponse:
+    """Evaluate a run against the specified eval suite and store the result."""
+    if db.get(Run, run_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Run '{run_id}' not found",
+        )
+    if db.get(EvalSuite, payload.suite_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"EvalSuite '{payload.suite_id}' not found",
+        )
+
+    result = evaluate_run(db, run_id, payload.suite_id, registry=registry)
+    return EvalResultResponse.model_validate(result)

@@ -41,3 +41,9 @@
 - **Context:** Deny-listed tools must never execute inside the sandbox, yet the sandbox is untrusted and cannot be the sole enforcement point (Spec Part B5 rule 3 & Part K Step 7).
 - **Decision:** Mount an immutable policy snapshot read-only at `/run_policy/policy.json` so `harness_sdk` blocks denied/approval-gated actions before calling any tool executor, and re-evaluate every ingested action authoritatively on the trusted worker, emitting a `policy_check` event for every decision, flagging SDK discrepancies as violations, and aborting runs (`policy_denied` / `limit_exceeded`) per `POLICY_ABORT_ON_DENY`.
 - **Consequences:** Well-behaved agents never execute denied tools, and any tampered agent that bypasses the SDK is caught on the trusted side, recorded in the audit log, and aborted.
+
+## ADR-008: Sandboxed `python_assert` and LLM-as-Judge Safeguards
+- **Status:** Accepted (Phase 3, Step 8)
+- **Context:** Evaluation suites may execute user-supplied Python predicates (`python_assert`) and LLM-based rubric scoring (`llm_judge`), which introduce code-execution risk and scoring variance (Spec Part H1 & H3).
+- **Decision:** Never run `python_assert` inside the API or worker process; launch `agents/eval_assert/main.py` inside an isolated `SandboxRuntime` container with restricted builtins, no network, and a short timeout. For `llm_judge`, enforce a fixed prompt template, `temperature=0.0`, strict JSON parsing with range checks, and graceful fallback to `score=0.0` with an error reason on parse or gateway failures.
+- **Consequences:** Untrusted eval code cannot escape into the control plane. Because LLM judges exhibit known biases (verbosity, position, and self-preference bias), pair `llm_judge` with deterministic evaluators (`contains`, `exact_match`, `policy_clean`) and perform periodic human spot-checks.

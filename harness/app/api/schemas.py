@@ -52,6 +52,12 @@ class AgentPolicyAttach(BaseModel):
     policy_id: uuid.UUID
 
 
+class AgentEvalSuiteAttach(BaseModel):
+    """Request payload for attaching an eval suite to an existing agent."""
+
+    eval_suite_id: uuid.UUID
+
+
 class PolicyResponse(BaseModel):
     """Serialized representation of an immutable, versioned policy."""
 
@@ -102,3 +108,64 @@ class EventResponse(BaseModel):
     event_type: str
     payload: dict[str, Any]
     policy_decision: str | None
+
+
+class EvalCriterionCreate(BaseModel):
+    """Single weighted evaluator criterion inside an eval suite."""
+
+    evaluator: str = Field(..., min_length=1)
+    weight: float = Field(default=1.0, gt=0.0)
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+class EvalSuiteCreate(BaseModel):
+    """Request payload for creating a named eval suite (Spec Part H2)."""
+
+    name: str = Field(..., min_length=1, max_length=255)
+    description: str = ""
+    criteria: list[EvalCriterionCreate] = Field(..., min_length=1)
+    pass_threshold: float = Field(default=0.8, ge=0.0, le=1.0)
+
+
+class EvalSuiteResponse(BaseModel):
+    """Serialized eval suite definition."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str
+    description: str
+    criteria: list[dict[str, Any]]
+    pass_threshold: Decimal
+    created_at: datetime
+
+
+class RunEvaluateRequest(BaseModel):
+    """Request payload for `POST /runs/{id}/evaluate`."""
+
+    suite_id: uuid.UUID
+
+
+class EvalResultResponse(BaseModel):
+    """Serialized evaluation result for a single run."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    run_id: uuid.UUID
+    suite_id: uuid.UUID
+    passed: bool
+    score: Decimal
+    details: dict[str, Any]
+    created_at: datetime
+
+
+class EvalSuiteResultsResponse(BaseModel):
+    """Suite evaluation summary, pass rate, and ordered historical results."""
+
+    suite: EvalSuiteResponse
+    total_runs: int
+    passed_runs: int
+    pass_rate: float
+    avg_score: float
+    results: list[EvalResultResponse]

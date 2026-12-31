@@ -16,6 +16,8 @@ from app.audit.ingestor import ingest_jsonl_events
 from app.config import Settings, configure_logging
 from app.db.models import Agent, Policy, Run, RunStatus
 from app.db.session import create_db_engine, create_session_factory
+from app.eval.registry import EvaluatorRegistry, build_default_registry
+from app.eval.runner import evaluate_run
 from app.sandbox.docker_runtime import DockerRuntime
 from app.sandbox.interface import (
     SandboxExecutionError,
@@ -167,6 +169,7 @@ def execute_run(
     runtime: SandboxRuntime | None = None,
     settings: Settings | None = None,
     executor: RunExecutor | None = None,
+    eval_registry: EvaluatorRegistry | None = None,
 ) -> Run:
     """Execute a pending run through `pending -> running -> completed` (or `failed`)."""
     structlog.contextvars.bind_contextvars(run_id=str(run_id))
@@ -183,12 +186,14 @@ def execute_run(
         db.commit()
         logger.info("run_execution_started", agent_id=str(run.agent_id))
 
+        resolved_settings = settings or Settings()
+        resolved_runtime: SandboxRuntime | None = runtime
+
         try:
             if executor is not None:
                 output = executor(run)
             else:
-                resolved_settings = settings or Settings()
-                resolved_runtime: SandboxRuntime = runtime or DockerRuntime()
+                resolved_runtime = runtime or DockerRuntime()
                 output = run_in_sandbox(db, run, agent, resolved_runtime, resolved_settings)
         except Exception as exc:
             db.rollback()
@@ -203,6 +208,20 @@ def execute_run(
         db.commit()
         db.refresh(run)
         logger.info("run_execution_completed", latency_ms=run.total_latency_ms)
+
+        if agent.eval_suite_id is not None:
+            registry = eval_registry or build_default_registry(
+                settings=resolved_settings,
+                sandbox_runtime=resolved_runtime,
+            )
+            eval_result = evaluate_run(db, run.id, agent.eval_suite_id, registry=registry)
+            logger.info(
+                "run_auto_evaluated",
+                suite_id=str(agent.eval_suite_id),
+                score=float(eval_result.score),
+                passed=eval_result.passed,
+            )
+
         return run
     finally:
         structlog.contextvars.unbind_contextvars("run_id")

@@ -11,8 +11,13 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.schemas import AgentCreate, AgentPolicyAttach, AgentResponse
-from app.db.models import Agent, Policy
+from app.api.schemas import (
+    AgentCreate,
+    AgentEvalSuiteAttach,
+    AgentPolicyAttach,
+    AgentResponse,
+)
+from app.db.models import Agent, EvalSuite, Policy
 from app.db.session import get_db
 
 logger = structlog.get_logger(__name__)
@@ -29,6 +34,11 @@ def create_agent(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Policy '{payload.policy_id}' not found",
+        )
+    if payload.eval_suite_id is not None and db.get(EvalSuite, payload.eval_suite_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"EvalSuite '{payload.eval_suite_id}' not found",
         )
 
     agent = Agent(
@@ -89,5 +99,36 @@ def attach_agent_policy(
         "agent_policy_attached",
         agent_id=str(agent.id),
         policy_id=str(agent.policy_id),
+    )
+    return AgentResponse.model_validate(agent)
+
+
+@router.put("/{agent_id}/eval-suite", response_model=AgentResponse)
+def attach_agent_eval_suite(
+    agent_id: uuid.UUID,
+    payload: AgentEvalSuiteAttach,
+    db: Annotated[Session, Depends(get_db)],
+) -> AgentResponse:
+    """Attach an existing eval suite to a registered agent for auto-evaluation."""
+    agent = db.get(Agent, agent_id)
+    if agent is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Agent '{agent_id}' not found",
+        )
+
+    if db.get(EvalSuite, payload.eval_suite_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"EvalSuite '{payload.eval_suite_id}' not found",
+        )
+
+    agent.eval_suite_id = payload.eval_suite_id
+    db.commit()
+    db.refresh(agent)
+    logger.info(
+        "agent_eval_suite_attached",
+        agent_id=str(agent.id),
+        eval_suite_id=str(agent.eval_suite_id),
     )
     return AgentResponse.model_validate(agent)
