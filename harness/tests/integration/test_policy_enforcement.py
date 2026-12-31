@@ -34,6 +34,7 @@ class PolicyAwareSubprocessRuntime:
         spec.events_dir.mkdir(parents=True, exist_ok=True)
         env = {
             **os.environ,
+            **spec.extra_env,
             "HARNESS_RUN_ID": str(spec.run_id),
             "HARNESS_TASK": spec.task,
             "HARNESS_EVENTS_FILE": str(spec.events_dir / "events.jsonl"),
@@ -132,6 +133,7 @@ def test_mock_agent_execute_shell_denied_never_executes_and_aborts_run(
         runs_dir=str(runs_dir),
         sandbox_timeout_s=10,
         policy_abort_on_deny=True,
+        approval_gate_enabled=False,
     )
 
     with pytest.raises(PolicyViolationError, match="policy_denied"):
@@ -180,6 +182,7 @@ def test_mock_agent_continues_when_policy_abort_on_deny_disabled(
         runs_dir=str(tmp_path / "runs"),
         sandbox_timeout_s=10,
         policy_abort_on_deny=False,
+        approval_gate_enabled=False,
     )
     execute_run(db_session, run_id, runtime=runtime, settings=settings)
 

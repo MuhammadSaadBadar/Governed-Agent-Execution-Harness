@@ -3,8 +3,8 @@
 Reads `HARNESS_RUN_ID`, `HARNESS_TASK`, `HARNESS_EVENTS_FILE`, `HARNESS_OUTPUT_FILE`,
 and optional read-only `HARNESS_POLICY_FILE` from the environment. Pre-checks tool
 and model calls against the mounted policy snapshot so deny-listed actions never
-execute inside the sandbox; the trusted worker still authoritatively re-validates
-every emitted event.
+execute inside the sandbox, and blocks on the mounted per-run channel when
+`HARNESS_APPROVAL_WAIT=1` for tools requiring human approval.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import time
+import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -106,6 +107,43 @@ def _precheck_model(policy_cfg: dict[str, Any], model: str) -> tuple[str, str]:
     return ("denied", "default deny: model not in allow list")
 
 
+def _await_human_approval(
+    tool: str,
+    arguments: dict[str, Any],
+    reason: str,
+) -> tuple[str, str]:
+    """Write an approval request file and block until the worker writes the decision."""
+    events_dir = _events_file_path().parent
+    events_dir.mkdir(parents=True, exist_ok=True)
+
+    request_id = str(uuid.uuid4())
+    req_tmp = events_dir / f".approval_request_{request_id}.tmp"
+    req_path = events_dir / f"approval_request_{request_id}.json"
+    resp_path = events_dir / f"approval_response_{request_id}.json"
+
+    req_payload = {
+        "request_id": request_id,
+        "tool": tool,
+        "arguments": arguments,
+        "reason": reason,
+    }
+    req_tmp.write_text(json.dumps(req_payload), encoding="utf-8")
+    os.replace(req_tmp, req_path)
+
+    timeout_s = float(os.environ.get("HARNESS_APPROVAL_TIMEOUT_S", "600")) + 5.0
+    deadline = time.monotonic() + timeout_s
+
+    while time.monotonic() < deadline:
+        if resp_path.exists():
+            raw = json.loads(resp_path.read_text(encoding="utf-8"))
+            decision = str(raw.get("decision", "rejected"))
+            resp_reason = str(raw.get("reason", ""))
+            return (decision, resp_reason)
+        time.sleep(0.05)
+
+    return ("rejected", "approval_timeout")
+
+
 def emit_event(
     event_type: str,
     payload: dict[str, Any],
@@ -138,10 +176,9 @@ def tool_call(
     result: str | None = None,
     status: str = "ok",
 ) -> dict[str, Any]:
-    """Pre-check policy, optionally execute a tool, and emit a `tool_call` event.
+    """Pre-check policy, optionally pause for approval, execute a tool, and emit an event.
 
-    When denied or awaiting approval by the mounted policy snapshot, `executor` is
-    never invoked.
+    When denied or rejected by the approval gate, `executor` is never invoked.
     """
     started = time.perf_counter()
     args = dict(arguments) if arguments is not None else {}
@@ -151,6 +188,39 @@ def tool_call(
     reason: str | None = None
     if policy_cfg is not None:
         decision, reason = _precheck_tool(policy_cfg, tool)
+
+    if decision == "requires_approval" and os.environ.get("HARNESS_APPROVAL_WAIT") == "1":
+        human_decision, human_reason = _await_human_approval(
+            tool,
+            args,
+            reason or "tool requires human approval",
+        )
+        if human_decision == "approved":
+            decision = "allowed"
+            reason = human_reason or "approved by human operator"
+        else:
+            rendered_result = f"rejected ({human_reason or 'approval_rejected'})"
+            latency_ms = max(0, int((time.perf_counter() - started) * 1000))
+            emit_event(
+                "tool_call",
+                {
+                    "tool": tool,
+                    "arguments": args,
+                    "result": rendered_result,
+                    "latency_ms": latency_ms,
+                    "status": "error",
+                },
+                policy_decision="denied",
+            )
+            return {
+                "tool": tool,
+                "status": "rejected",
+                "blocked": True,
+                "executed": False,
+                "policy_decision": "denied",
+                "reason": human_reason or "approval_rejected",
+                "result": rendered_result,
+            }
 
     if decision in ("denied", "requires_approval"):
         rendered_result = f"blocked ({decision}): {reason}"

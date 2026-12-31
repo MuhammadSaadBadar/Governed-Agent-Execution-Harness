@@ -47,6 +47,14 @@ class RunStatus(StrEnum):
     FAILED = "failed"
 
 
+class ApprovalStatus(StrEnum):
+    """Valid states for a human approval gate record (Spec Part D1)."""
+
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+
+
 class Policy(Base):
     """Immutable, versioned declarative policy configuration."""
 
@@ -145,6 +153,7 @@ class Run(Base):
     agent: Mapped[Agent] = relationship(back_populates="runs")
     events: Mapped[list[Event]] = relationship(back_populates="run", order_by="Event.seq")
     eval_results: Mapped[list[EvalResult]] = relationship(back_populates="run")
+    approvals: Mapped[list[Approval]] = relationship(back_populates="run")
     parent_run: Mapped[Run | None] = relationship(remote_side="Run.id")
 
 
@@ -231,3 +240,39 @@ class EvalResult(Base):
 
     run: Mapped[Run] = relationship(back_populates="eval_results")
     suite: Mapped[EvalSuite] = relationship(back_populates="results")
+
+
+class Approval(Base):
+    """Human approval gate record pausing a risky agent action (Spec Part D1)."""
+
+    __tablename__ = "approvals"
+    __table_args__ = (Index("ix_approvals_run_id_status", "run_id", "status"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("runs.id"),
+        nullable=False,
+    )
+    event_id: Mapped[int] = mapped_column(
+        BigIntPK,
+        ForeignKey("events.id"),
+        nullable=False,
+    )
+    status: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default=ApprovalStatus.PENDING.value,
+    )
+    decided_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        server_default=func.now(),
+    )
+
+    run: Mapped[Run] = relationship(back_populates="approvals")
+    event: Mapped[Event] = relationship()

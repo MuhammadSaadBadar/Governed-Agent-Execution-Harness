@@ -5,11 +5,11 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.db.models import RunStatus
+from app.db.models import ApprovalStatus, RunStatus
 from app.policy.models import PolicyConfig
 
 
@@ -169,3 +169,27 @@ class EvalSuiteResultsResponse(BaseModel):
     pass_rate: float
     avg_score: float
     results: list[EvalResultResponse]
+
+
+class RunApproveRequest(BaseModel):
+    """Request payload for `POST /runs/{id}/approve` (Spec Part G)."""
+
+    approval_id: uuid.UUID
+    decision: Literal["approved", "rejected"]
+    reason: str = ""
+    decided_by: str = Field(default="operator", min_length=1, max_length=255)
+
+
+class ApprovalResponse(BaseModel):
+    """Serialized human approval gate record."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    run_id: uuid.UUID
+    event_id: int
+    status: ApprovalStatus
+    decided_by: str | None
+    decided_at: datetime | None
+    reason: str | None
+    created_at: datetime

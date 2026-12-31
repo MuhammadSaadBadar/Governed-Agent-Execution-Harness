@@ -9,7 +9,7 @@ from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
 from sqlalchemy import Engine
 
-from app.api.routes import agents, evals, health, policies, runs
+from app.api.routes import agents, approvals, evals, health, policies, runs
 from app.config import Settings, configure_logging
 from app.db.session import create_db_engine, create_session_factory
 from app.eval.registry import EvaluatorRegistry, build_default_registry
@@ -78,6 +78,7 @@ def create_app(
     app.include_router(agents.router)
     app.include_router(policies.router)
     app.include_router(evals.router)
+    app.include_router(approvals.router)
     app.include_router(runs.router)
 
     return app

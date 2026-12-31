@@ -38,8 +38,11 @@ class Settings(BaseSettings):
     groq_api_key: str | None = None
     openrouter_api_key: str | None = None
 
-    # Policy
+    # Policy & Approvals
     policy_abort_on_deny: bool = True
+    approval_gate_enabled: bool = True
+    approval_timeout_s: int = 600
+    approval_poll_interval_s: float = 0.25
 
     # App
     app_host: str = "0.0.0.0"

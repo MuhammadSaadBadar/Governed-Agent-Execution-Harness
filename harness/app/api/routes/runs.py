@@ -12,13 +12,26 @@ from sqlalchemy.orm import Session
 
 from app.api.routes.evals import get_eval_registry
 from app.api.schemas import (
+    ApprovalResponse,
     EvalResultResponse,
     EventResponse,
+    RunApproveRequest,
     RunCreate,
     RunEvaluateRequest,
     RunResponse,
 )
-from app.db.models import Agent, EvalSuite, Event, Run, RunStatus
+from app.audit.schemas import EventType
+from app.audit.writer import append_event
+from app.db.models import (
+    Agent,
+    Approval,
+    ApprovalStatus,
+    EvalSuite,
+    Event,
+    Run,
+    RunStatus,
+    utc_now,
+)
 from app.db.session import get_db
 from app.eval.registry import EvaluatorRegistry
 from app.eval.runner import evaluate_run
@@ -147,3 +160,81 @@ def trigger_run_evaluation(
 
     result = evaluate_run(db, run_id, payload.suite_id, registry=registry)
     return EvalResultResponse.model_validate(result)
+
+
+@router.get("/{run_id}/approvals", response_model=list[ApprovalResponse])
+def list_run_approvals(
+    run_id: uuid.UUID,
+    db: Annotated[Session, Depends(get_db)],
+) -> list[ApprovalResponse]:
+    """List approval records associated with a single run."""
+    if db.get(Run, run_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Run '{run_id}' not found",
+        )
+    stmt = select(Approval).where(Approval.run_id == run_id).order_by(Approval.created_at.asc())
+    approvals = db.scalars(stmt).all()
+    return [ApprovalResponse.model_validate(item) for item in approvals]
+
+
+@router.post("/{run_id}/approve", response_model=ApprovalResponse)
+def decide_run_approval(
+    run_id: uuid.UUID,
+    payload: RunApproveRequest,
+    db: Annotated[Session, Depends(get_db)],
+) -> ApprovalResponse:
+    """Approve or reject a pending human approval gate for a paused run."""
+    run = db.get(Run, run_id)
+    if run is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Run '{run_id}' not found",
+        )
+
+    approval = db.get(Approval, payload.approval_id)
+    if approval is None or approval.run_id != run_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Approval '{payload.approval_id}' not found for run '{run_id}'",
+        )
+
+    if run.status != RunStatus.AWAITING_APPROVAL.value:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Run '{run_id}' is in status '{run.status}', not 'awaiting_approval'",
+        )
+
+    if approval.status != ApprovalStatus.PENDING.value:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Approval '{payload.approval_id}' is already '{approval.status}'",
+        )
+
+    approval.status = payload.decision
+    approval.decided_by = payload.decided_by
+    approval.decided_at = utc_now()
+    approval.reason = payload.reason
+
+    append_event(
+        db,
+        run.id,
+        event_type=EventType.HUMAN_DECISION.value,
+        payload={
+            "approval_id": str(approval.id),
+            "decision": payload.decision,
+            "decided_by": payload.decided_by,
+            "reason": payload.reason,
+        },
+    )
+    db.commit()
+    db.refresh(approval)
+
+    logger.info(
+        "human_approval_recorded",
+        run_id=str(run.id),
+        approval_id=str(approval.id),
+        decision=payload.decision,
+        decided_by=payload.decided_by,
+    )
+    return ApprovalResponse.model_validate(approval)

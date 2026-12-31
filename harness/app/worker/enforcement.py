@@ -68,6 +68,7 @@ def enforce_and_ingest_events(
     *,
     abort_on_deny: bool = True,
     runtime_s: float = 0.0,
+    approved_tools: set[str] | None = None,
 ) -> EnforcementSummary:
     """Validate, authoritatively evaluate, and persist all sandbox events under a policy.
 
@@ -78,6 +79,7 @@ def enforce_and_ingest_events(
     policy_config = PolicyConfig.model_validate(policy.config)
     policy_ref = f"{policy.name}@v{policy.version}"
     summary = EnforcementSummary()
+    human_approved = approved_tools or set()
 
     tool_calls = 0
     cost_usd = Decimal("0")
@@ -103,32 +105,43 @@ def enforce_and_ingest_events(
                         PolicyAction(ActionSubject.TOOL, tool_name, usage),
                     )
 
+                    was_human_approved = (
+                        decision.decision == DecisionOutcome.REQUIRES_APPROVAL
+                        and tool_name in human_approved
+                    )
+                    effective_decision = (
+                        DecisionOutcome.ALLOWED if was_human_approved else decision.decision
+                    )
+                    effective_reason = (
+                        "approved by human operator" if was_human_approved else decision.reason
+                    )
+
                     claimed_allowed = record.policy_decision == DecisionOutcome.ALLOWED.value
                     executed_in_sandbox = record.payload.get("status") == "ok"
                     is_discrepancy = (
-                        decision.decision == DecisionOutcome.DENIED
+                        effective_decision == DecisionOutcome.DENIED
                         and (claimed_allowed or executed_in_sandbox)
                     ) or (
-                        decision.decision == DecisionOutcome.REQUIRES_APPROVAL
+                        effective_decision == DecisionOutcome.REQUIRES_APPROVAL
                         and (claimed_allowed or executed_in_sandbox)
                     )
 
-                    reason_text = decision.reason
+                    reason_text = effective_reason
                     if is_discrepancy:
                         discrepancy_msg = (
                             f"SDK discrepancy on tool '{tool_name}': "
-                            f"worker={decision.decision.value}, "
+                            f"worker={effective_decision.value}, "
                             f"sandbox_claim={record.policy_decision}, "
                             f"sandbox_status={record.payload.get('status')}"
                         )
                         summary.discrepancies.append(discrepancy_msg)
-                        reason_text = f"{decision.reason} (sdk discrepancy)"
+                        reason_text = f"{effective_reason} (sdk discrepancy)"
                         logger.warning(
                             "policy_sdk_discrepancy",
                             run_id=str(run_id),
                             subject="tool",
                             name=tool_name,
-                            worker_decision=decision.decision.value,
+                            worker_decision=effective_decision.value,
                             sandbox_claim=record.policy_decision,
                             sandbox_status=record.payload.get("status"),
                         )
@@ -140,11 +153,11 @@ def enforce_and_ingest_events(
                         payload={
                             "subject": "tool",
                             "name": tool_name,
-                            "decision": decision.decision.value,
+                            "decision": effective_decision.value,
                             "reason": reason_text,
                             "policy": policy_ref,
                         },
-                        policy_decision=decision.decision.value,
+                        policy_decision=effective_decision.value,
                     )
                     summary.ingested_events.append(check_event)
 
@@ -153,15 +166,15 @@ def enforce_and_ingest_events(
                         run_id,
                         event_type=record.event_type.value,
                         payload=record.payload,
-                        policy_decision=decision.decision.value,
+                        policy_decision=effective_decision.value,
                         timestamp=record.timestamp,
                     )
                     summary.ingested_events.append(action_event)
                     tool_calls += 1
 
-                    if decision.decision == DecisionOutcome.DENIED:
-                        summary.violations.append(f"tool:{tool_name}:{decision.reason}")
-                        if decision.reason == "limit_exceeded":
+                    if effective_decision == DecisionOutcome.DENIED:
+                        summary.violations.append(f"tool:{tool_name}:{effective_reason}")
+                        if effective_reason == "limit_exceeded":
                             summary.abort_reason = _set_abort_reason(
                                 summary.abort_reason, "limit_exceeded"
                             )

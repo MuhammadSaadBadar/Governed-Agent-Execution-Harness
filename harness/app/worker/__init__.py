@@ -1,5 +1,11 @@
 """Worker package exports."""
 
+from app.worker.approvals import (
+    ApprovalError,
+    ApprovalRejectedError,
+    ApprovalTimeoutError,
+    handle_approval_request,
+)
 from app.worker.enforcement import (
     EnforcementSummary,
     PolicyViolationError,
@@ -21,6 +27,9 @@ from app.worker.state_machine import (
 )
 
 __all__ = [
+    "ApprovalError",
+    "ApprovalRejectedError",
+    "ApprovalTimeoutError",
     "EnforcementSummary",
     "InvalidStateTransitionError",
     "PolicyViolationError",
@@ -32,6 +41,7 @@ __all__ = [
     "enforce_and_ingest_events",
     "execute_run",
     "get_queue",
+    "handle_approval_request",
     "process_run",
     "recover_stuck_runs",
     "run_in_sandbox",

@@ -17,10 +17,18 @@ HARNESS_DIR = Path(__file__).resolve().parents[2]
 
 
 def test_core_tables_and_indexes_exist(db_engine: Engine) -> None:
-    """Verify required core & eval tables and Part D2 indexes are created."""
+    """Verify required core, eval, and approval tables and Part D2 indexes exist."""
     inspector = inspect(db_engine)
     tables = set(inspector.get_table_names())
-    assert {"policies", "agents", "runs", "events", "eval_suites", "eval_results"}.issubset(tables)
+    assert {
+        "policies",
+        "agents",
+        "runs",
+        "events",
+        "eval_suites",
+        "eval_results",
+        "approvals",
+    }.issubset(tables)
 
     run_indexes = {idx["name"] for idx in inspector.get_indexes("runs")}
     assert "ix_runs_status" in run_indexes
@@ -31,6 +39,9 @@ def test_core_tables_and_indexes_exist(db_engine: Engine) -> None:
 
     eval_indexes = {idx["name"] for idx in inspector.get_indexes("eval_results")}
     assert "ix_eval_results_run_id" in eval_indexes
+
+    approval_indexes = {idx["name"] for idx in inspector.get_indexes("approvals")}
+    assert "ix_approvals_run_id_status" in approval_indexes
 
 
 def test_policy_name_version_unique_constraint(db_session: Session) -> None:
